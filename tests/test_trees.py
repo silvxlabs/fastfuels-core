@@ -383,9 +383,13 @@ class TestSpeciesReferenceValues:
         assert tree.mean_leaf_angle == 0.4476769531365455
 
     def test_sla_fallback(self):
-        # Western juniper has no SLA or leaf angle of its own.
+        # Western juniper has no SLA or leaf angle of its own. Its SLA is the
+        # Juniperus mean; Juniperus has no leaf angle, so that is the group mean.
         tree = _reference_tree(64)
-        assert tree.specific_leaf_area == 9.917873720267863
+        juniperus = REF_TRY_DB_LEAF[REF_TRY_DB_LEAF["GENUS"] == "Juniperus"]
+        assert tree.specific_leaf_area == float(
+            juniperus["SLA_PETIOLE_EXCLUDED"].dropna().mean()
+        )
         assert tree.mean_leaf_angle == 0.05235987755982989
 
     def test_leaf_angle_fallback_with_own_sla(self):
@@ -409,6 +413,61 @@ class TestSpeciesReferenceValues:
     def test_jenkins_model_reads_group_and_adjustment(self):
         model = JenkinsBiomassEquations(species_code=122, diameter=10.0)
         assert model._species_group == 4
+
+
+def _try_mean(column, genus=None, jenkins_group=None):
+    """Mean of a REF_TRY_DB_LEAF column over a genus or a Jenkins group, ignoring NaN."""
+    if genus is not None:
+        rows = REF_TRY_DB_LEAF[REF_TRY_DB_LEAF["GENUS"] == genus]
+    else:
+        rows = REF_TRY_DB_LEAF[REF_TRY_DB_LEAF["JENKINS_SPGRPCD"] == jenkins_group]
+    return float(rows[column].dropna().mean())
+
+
+def _own_try_spcd(column):
+    """A species in REF_SPECIES with its own non-NaN value for column in the TRY table."""
+    own = REF_TRY_DB_LEAF[column].dropna()
+    return int(next(s for s in own.index.dropna() if s in REF_SPECIES.index))
+
+
+@pytest.mark.parametrize(
+    "prop, column, spcd, genus",
+    [
+        # Western juniper, genus Juniperus
+        ("specific_leaf_area", "SLA_PETIOLE_EXCLUDED", 64, "Juniperus"),
+        # Willow spp. (Juniperus has no leaf angle data), genus Salix
+        ("mean_leaf_angle", "LEAF_ANGLE", 920, "Salix"),
+    ],
+)
+class TestLeafTraitGenusFallback:
+    def test_own_genus_mean(self, prop, column, spcd, genus):
+        # No own TRY value; must use the mean of the tree's own genus, not the
+        # genus of the first TRY row in its Jenkins group.
+        assert REF_SPECIES.loc[spcd, "GENUS"] == genus
+        assert np.isnan(REF_TRY_DB_LEAF[column].get(spcd, np.nan))
+        tree = make_random_tree(species_code=spcd)
+        assert getattr(tree, prop) == pytest.approx(_try_mean(column, genus=genus))
+
+    def test_own_genus_without_data_uses_jenkins_group(self, prop, column, spcd, genus):
+        # Laguncularia (SPCD 988) has no TRY data for either trait.
+        genus = REF_SPECIES.loc[988, "GENUS"]
+        assert np.isnan(_try_mean(column, genus=genus))
+        tree = make_random_tree(species_code=988)
+        group = REF_SPECIES.loc[988, "JENKINS_SPGRPCD"]
+        assert getattr(tree, prop) == pytest.approx(
+            _try_mean(column, jenkins_group=group)
+        )
+
+    def test_own_species_value_unchanged(self, prop, column, spcd, genus):
+        own_spcd = _own_try_spcd(column)
+        tree = make_random_tree(species_code=own_spcd)
+        assert getattr(tree, prop) == REF_TRY_DB_LEAF.loc[own_spcd, column]
+
+
+def test_try_and_ref_species_genus_names_match():
+    ref_genera = set(REF_SPECIES["GENUS"].dropna())
+    try_genera = set(REF_TRY_DB_LEAF["GENUS"].dropna())
+    assert ref_genera <= try_genera
 
 
 def test_tree():

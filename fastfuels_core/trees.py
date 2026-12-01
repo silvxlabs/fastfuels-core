@@ -720,9 +720,7 @@ def _try_leaf_trait(column: str, species_code: int, jenkins_group: int) -> float
 
     # Fallback to genus
     if np.isnan(value):
-        genus = REF_TRY_DB_LEAF[REF_TRY_DB_LEAF["JENKINS_SPGRPCD"] == jenkins_group][
-            "GENUS"
-        ].iloc[0]
+        genus = REF_SPECIES["GENUS"].get(species_code)
         genus_vals = REF_TRY_DB_LEAF.loc[REF_TRY_DB_LEAF["GENUS"] == genus, column]
         value = float(genus_vals.dropna().mean())
 
