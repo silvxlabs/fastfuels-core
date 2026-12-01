@@ -40,6 +40,7 @@ from fastfuels_core.voxelization.sampling import (
 # External imports
 import pytest
 import numpy as np
+from scipy.ndimage import distance_transform_edt
 import matplotlib.pyplot as plt
 from shapely.geometry import Polygon, Point
 
@@ -2095,6 +2096,117 @@ class TestOccupancySeam:
         m = self._mask()
         _, n = compute_crown_probability_field(m, 0.5, 0.5, rho=0.5)
         assert n == int(np.count_nonzero(m) * 0.5)
+
+
+def _ellipsoid_mask(hr, vr, radius=8.0, height=16.0):
+    """An ellipsoid crown on a grid whose horizontal cell centers fall on
+    multiples of hr around the stem, so the 2 m grid sites are a subset of the
+    1 m grid sites."""
+    n = int(2 * radius / hr) + 1
+    nz = int(height / vr)
+    xy = (np.arange(n) - n // 2) * hr
+    z = (np.arange(nz) + 0.5) * vr
+    zz, yy, xx = np.meshgrid(z, xy, xy, indexing="ij")
+    inside = (xx**2 + yy**2) / radius**2 + ((zz - height / 2) / (height / 2)) ** 2
+    return (inside <= 1).astype(float)
+
+
+class TestOccupancyResolution:
+    """The distance to the crown edge is measured in meters, not cells."""
+
+    @staticmethod
+    def _legacy_horizontal_probability(mask, alpha):
+        # The computation before resolution was added: EDT in cell units.
+        edt = distance_transform_edt(mask)
+        max_dist = np.max(edt) + 1e-6
+        edt = max_dist - edt
+        edt[edt == max_dist] = 0
+        edt = np.nan_to_num(mask * edt**alpha)
+        return np.nan_to_num(edt / np.max(edt))
+
+    def test_equal_resolutions_are_bit_identical_to_default(self):
+        mask = _ellipsoid_mask(1, 1)
+        for alpha in (0.25, 0.5, 2.0):
+            default = _compute_horizontal_probability(mask, alpha)
+            explicit = _compute_horizontal_probability(mask, alpha, 1.0, 1.0)
+            legacy = self._legacy_horizontal_probability(mask, alpha)
+            assert np.array_equal(default, explicit)
+            assert np.array_equal(default, legacy)
+
+    def test_equal_resolutions_give_identical_occupancy(self):
+        mask = _ellipsoid_mask(1, 1)
+        for seed in (1, 2, 3):
+            default = sample_occupied_cells(mask, 0.5, 0.5, seed=seed)
+            explicit = sample_occupied_cells(
+                mask,
+                0.5,
+                0.5,
+                seed=seed,
+                horizontal_resolution=1.0,
+                vertical_resolution=1.0,
+            )
+            assert np.array_equal(default, explicit)
+
+    def test_field_in_meters_agrees_across_horizontal_resolutions(self):
+        # Same ellipsoid on a 1 m x 1 m and a 2 m x 1 m grid. The 2 m sites are
+        # a subset of the 1 m sites, so the fields compare cell by cell. The
+        # 2 m grid places the crown edge up to one cell (2 m) off, so the
+        # fields differ by a grid error. With resolutions passed, the largest
+        # difference is 0.08 (alpha=0.5); the tolerance of 0.15 is about twice
+        # that. Without resolutions it is 0.37, far outside the tolerance.
+        fine, coarse = _ellipsoid_mask(1, 1), _ellipsoid_mask(2, 1)
+        assert np.array_equal(fine[:, ::2, ::2], coarse)
+
+        reference = _compute_horizontal_probability(fine, 0.5, 1.0, 1.0)
+        reference = reference[:, ::2, ::2]
+        in_meters = _compute_horizontal_probability(coarse, 0.5, 2.0, 1.0)
+        in_cells = _compute_horizontal_probability(coarse, 0.5)
+
+        assert np.abs(in_meters - reference).max() < 0.15
+        assert np.abs(in_cells - reference).max() > 0.3
+
+    def test_joint_field_in_meters_agrees_across_horizontal_resolutions(self):
+        fine, coarse = _ellipsoid_mask(1, 1), _ellipsoid_mask(2, 1)
+        reference, _ = compute_crown_probability_field(fine, 0.5, 0.5)
+        in_meters, _ = compute_crown_probability_field(
+            coarse, 0.5, 0.5, horizontal_resolution=2.0, vertical_resolution=1.0
+        )
+        assert np.abs(in_meters - reference[:, ::2, ::2]).max() < 0.1
+
+    def test_count_does_not_depend_on_resolution(self):
+        mask = _ellipsoid_mask(2, 1)
+        _, n_default = compute_crown_probability_field(mask, 0.5, 0.5)
+        _, n_meters = compute_crown_probability_field(
+            mask, 0.5, 0.5, horizontal_resolution=2.0, vertical_resolution=1.0
+        )
+        assert n_default == n_meters
+
+    def test_vertical_resolution_scales_the_z_axis(self):
+        # A 3-layer slab inside a ring of empty cells. At vr=1 the top and
+        # bottom are the nearest edges, so the center layer (2 m from an edge)
+        # differs from the outer layers (1 m). At vr=5 the nearest edge is the
+        # side wall, 5 m away, for the center column of every layer.
+        mask = np.zeros((5, 11, 11))
+        mask[1:4, 1:10, 1:10] = 1
+        cells = _compute_horizontal_probability(mask, 0.5, 1.0, 1.0)
+        tall = _compute_horizontal_probability(mask, 0.5, 1.0, 5.0)
+        assert cells[2, 5, 5] != cells[1, 5, 5]
+        assert tall[2, 5, 5] == tall[1, 5, 5]
+
+    def test_voxelize_tree_passes_resolution(self):
+        tree = Tree(122, 1, 24, 20.66443, crown_ratio=0.5)
+        hr, vr = 2.0, 1.0
+        crown = discretize_crown_profile(tree, hr, vr)
+        expected = sample_occupied_cells(
+            crown,
+            0.5,
+            0.5,
+            seed=5,
+            horizontal_resolution=hr,
+            vertical_resolution=vr,
+        )
+        voxelized = voxelize_tree(tree, hr, vr, seed=5)
+        assert np.array_equal(voxelized.grid > 0, expected > 0)
 
 
 class TestVoxelizedTree:

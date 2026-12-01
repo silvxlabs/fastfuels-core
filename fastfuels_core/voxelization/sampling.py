@@ -12,6 +12,8 @@ def compute_crown_probability_field(
     alpha: float,
     beta: float,
     rho: float = None,
+    horizontal_resolution: float = 1.0,
+    vertical_resolution: float = 1.0,
 ) -> tuple[ndarray, int]:
     """Precompute the deterministic inputs to occupancy sampling.
 
@@ -21,10 +23,17 @@ def compute_crown_probability_field(
     a caller drawing multiple occupancy realizations of the same crown can
     compute this once and pass it to :func:`sample_occupancy` repeatedly,
     avoiding a redundant (and EDT-heavy) field recompute per realization.
+
+    ``horizontal_resolution`` and ``vertical_resolution`` are the cell sizes in
+    meters. The distance to the crown edge is measured in meters, in 3D, so the
+    field describes the tree and not the grid. With the default of 1.0 for both,
+    or with any equal pair, the field is the one for a cubic grid.
     """
     # Create a probability mask for the crown grid
     mask_bool = np.where(volume_fraction_array > 0.0, 1.0, 0.0)
-    field = _compute_joint_probability(mask_bool, alpha, beta)
+    field = _compute_joint_probability(
+        mask_bool, alpha, beta, horizontal_resolution, vertical_resolution
+    )
 
     # Number of voxels to occupy from the crown density
     if rho is None:
@@ -60,6 +69,8 @@ def sample_occupied_cells(
     beta: float,
     rho: float = None,
     seed: int = None,
+    horizontal_resolution: float = 1.0,
+    vertical_resolution: float = 1.0,
 ) -> ndarray:
     """One-shot occupancy sampling: build the crown probability field and draw
     a single realization from it.
@@ -68,17 +79,32 @@ def sample_occupied_cells(
     alpha, beta, rho), seed)``; kept as the convenience path for callers that
     only need one realization.
     """
-    field, n = compute_crown_probability_field(volume_fraction_array, alpha, beta, rho)
+    field, n = compute_crown_probability_field(
+        volume_fraction_array,
+        alpha,
+        beta,
+        rho,
+        horizontal_resolution,
+        vertical_resolution,
+    )
     return sample_occupancy(volume_fraction_array, field, n, seed)
 
 
-def _compute_joint_probability(mask: ndarray, alpha: float, beta: float) -> ndarray:
+def _compute_joint_probability(
+    mask: ndarray,
+    alpha: float,
+    beta: float,
+    horizontal_resolution: float = 1.0,
+    vertical_resolution: float = 1.0,
+) -> ndarray:
     """
     Combines the horizontal and vertical probability spatial to create a joint
     probability grid for the crown mask.
     """
     # Build the horizontal and vertical probability spatial
-    horizontal_probability = _compute_horizontal_probability(mask, alpha)
+    horizontal_probability = _compute_horizontal_probability(
+        mask, alpha, horizontal_resolution, vertical_resolution
+    )
     vertical_probability = _compute_vertical_probability(mask, beta)
 
     # Combine the probability spatial for joint probability
@@ -88,7 +114,12 @@ def _compute_joint_probability(mask: ndarray, alpha: float, beta: float) -> ndar
     return joint_probability
 
 
-def _compute_horizontal_probability(mask: ndarray, alpha: float) -> ndarray:
+def _compute_horizontal_probability(
+    mask: ndarray,
+    alpha: float,
+    horizontal_resolution: float = 1.0,
+    vertical_resolution: float = 1.0,
+) -> ndarray:
     """
     Builds a horizontal probability grid from a binary mask using a Euclidean
     Distance Transform (EDT). The function computes the EDT of the input
@@ -96,9 +127,17 @@ def _compute_horizontal_probability(mask: ndarray, alpha: float) -> ndarray:
     applies a power function using the alpha parameter, and finally
     normalizes the result. Any NaN values in the final probability grid are
     replaced with 0.
+
+    The EDT is a 3D distance to the nearest cell outside the crown, so it
+    includes the distance to the crown top and bottom. It is measured in meters:
+    the mask axes are (z, y, x), so the cell sizes are
+    ``(vertical_resolution, horizontal_resolution, horizontal_resolution)``.
     """
-    # Compute the Euclidean Distance Transform (EDT) of the mask
-    edt = distance_transform_edt(mask)
+    # Compute the Euclidean Distance Transform (EDT) of the mask in meters
+    edt = distance_transform_edt(
+        mask,
+        sampling=(vertical_resolution, horizontal_resolution, horizontal_resolution),
+    )
 
     # Inverse the distance transform
     # Add a small value to avoid zero probabilities
@@ -119,13 +158,13 @@ def _compute_horizontal_probability(mask: ndarray, alpha: float) -> ndarray:
 def _compute_vertical_probability(mask: ndarray, beta: float) -> ndarray:
     """
     Builds a vertical probability grid from a binary mask. The function
-    computes a 1D grid along the vertical axis (axis=2) of the input mask,
+    computes a 1D grid along the vertical axis (axis=0) of the input mask,
     raises this grid to the power of beta, and then broadcasts this
     transformed grid across the 2D plane of each layer of the mask (along
-    axis=0 and axis=1), and multiplies it with the mask. Finally, the result
+    axis=1 and axis=2), and multiplies it with the mask. Finally, the result
     is normalized and any NaN values are replaced with 0.
     """
-    # Create a grid for the vertical axis (axis=2)
+    # Create a grid for the vertical axis (axis=0)
     z_grid = np.arange(mask.shape[0]).astype(float)
 
     # Compute the power of the vertical axis grid with beta
@@ -134,7 +173,7 @@ def _compute_vertical_probability(mask: ndarray, beta: float) -> ndarray:
     # Add a small value to avoid zero probabilities
     z_power_beta += 0.01
 
-    # Broadcast the vertical probability grid along axis=0 and axis=1
+    # Broadcast the vertical probability grid along axis=1 and axis=2
     vertical_probability = mask * z_power_beta[:, np.newaxis, np.newaxis]
 
     # Normalize and replace nans with 0

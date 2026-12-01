@@ -110,7 +110,13 @@ def voxelize_tree(
     seed = kwargs.get("seed", None)
 
     sampled_crown_mask = sample_occupied_cells(
-        crown_profile_mask, alpha, beta, rho, seed
+        crown_profile_mask,
+        alpha,
+        beta,
+        rho,
+        seed,
+        horizontal_resolution=horizontal_resolution,
+        vertical_resolution=vertical_resolution,
     )
     return VoxelizedTree(
         tree,
