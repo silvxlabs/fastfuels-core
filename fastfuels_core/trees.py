@@ -1,7 +1,7 @@
 # Core imports
 from __future__ import annotations
 from abc import ABC, abstractmethod
-from functools import cached_property
+from functools import cache, cached_property
 
 # Internal imports
 from fastfuels_core.allometry import jenkins
@@ -21,7 +21,12 @@ from fastfuels_core.crown_profile_models.cone import ConeCrownProfile
 from fastfuels_core.crown_profile_models.cylinder import CylinderCrownProfile
 from fastfuels_core.crown_profile_models.paraboloid import ParaboloidCrownProfile
 from fastfuels_core.crown_profile_models.ellipsoid import EllipsoidCrownProfile
-from fastfuels_core.ref_data import REF_SPECIES, REF_JENKINS, REF_TRY_DB_LEAF
+from fastfuels_core.ref_data import (
+    REF_SPECIES,
+    REF_TRY_DB_LEAF,
+    SPCD_PARAMS,
+    JENKINS_PARAMS,
+)
 
 # External Imports
 import numpy as np
@@ -423,7 +428,7 @@ class Tree:
         """
         if self._jenkins_species_group:
             return self._jenkins_species_group
-        return REF_SPECIES.loc[self.species_code]["JENKINS_SPGRPCD"]
+        return SPCD_PARAMS[self.species_code]["JENKINS_SPGRPCD"]
 
     @property
     def is_live(self):
@@ -533,73 +538,21 @@ class Tree:
         Returns the estimated foliage surface area to volume ratio of the tree (m^2/m^3). These estimates are based on
         the Jenkins species group and come from personal correspondence with the Jolly team at the Missoula Fire Lab.
         """
-        return REF_JENKINS.loc[self.jenkins_species_group]["FOLIAGE_SAV"]
+        return JENKINS_PARAMS[self.jenkins_species_group]["FOLIAGE_SAV"]
 
     @property
     def specific_leaf_area(self) -> float:
         """
         Returns specific leaf area (SLA) in m^2/kg, petiole excluded. These are the mean values per species from the TRY database.
         """
-        try:
-            sla = REF_TRY_DB_LEAF.loc[self.species_code]["SLA_PETIOLE_EXCLUDED"]
-        except KeyError:
-            sla = np.nan
-
-        # Fallback to genus
-        if np.isnan(sla):
-            genus = REF_TRY_DB_LEAF[
-                REF_TRY_DB_LEAF["JENKINS_SPGRPCD"] == self.jenkins_species_group
-            ]["GENUS"].iloc[0]
-            genus_vals = REF_TRY_DB_LEAF.loc[
-                REF_TRY_DB_LEAF["GENUS"] == genus,
-                "SLA_PETIOLE_EXCLUDED",
-            ]
-            sla = float(genus_vals.dropna().mean())
-
-        # Fallback to Jenkin's group
-        if np.isnan(sla):
-            jenkins_group_vals = REF_TRY_DB_LEAF.loc[
-                REF_TRY_DB_LEAF["JENKINS_SPGRPCD"] == self.jenkins_species_group,
-                "SLA_PETIOLE_EXCLUDED",
-            ]
-            sla = float(
-                jenkins_group_vals.dropna().mean()
-            )  # Mean of Jenkin's group values
-
-        return sla
+        return _specific_leaf_area(self.species_code, self.jenkins_species_group)
 
     @property
     def mean_leaf_angle(self) -> float:
         """
         Returns mean leaf angle in radians. These are the mean values per species from the TRY database.
         """
-        try:
-            mla = REF_TRY_DB_LEAF.loc[self.species_code]["LEAF_ANGLE"]
-        except KeyError:
-            mla = np.nan
-
-        # Fallback to genus
-        if np.isnan(mla):
-            genus = REF_TRY_DB_LEAF[
-                REF_TRY_DB_LEAF["JENKINS_SPGRPCD"] == self.jenkins_species_group
-            ]["GENUS"].iloc[0]
-            genus_vals = REF_TRY_DB_LEAF.loc[
-                REF_TRY_DB_LEAF["GENUS"] == genus,
-                "LEAF_ANGLE",
-            ]
-            mla = float(genus_vals.dropna().mean())
-
-        # Fallback to Jenkins
-        if np.isnan(mla):
-            jenkins_group_vals = REF_TRY_DB_LEAF.loc[
-                REF_TRY_DB_LEAF["JENKINS_SPGRPCD"] == self.jenkins_species_group,
-                "LEAF_ANGLE",
-            ]
-            mla = float(
-                jenkins_group_vals.dropna().mean()
-            )  # Mean of Jenkin's group values
-
-        return mla
+        return _mean_leaf_angle(self.species_code, self.jenkins_species_group)
 
     def voxelize(
         self,
@@ -736,8 +689,8 @@ class JenkinsBiomassEquations(BiomassAllometryModel):
         self.diameter = diameter
 
         # Read data from reference tables
-        self._species_group = REF_SPECIES.loc[species_code]["JENKINS_SPGRPCD"]
-        self._sapling_adjustment = REF_JENKINS.loc[self._species_group][
+        self._species_group = SPCD_PARAMS[species_code]["JENKINS_SPGRPCD"]
+        self._sapling_adjustment = JENKINS_PARAMS[self._species_group][
             "JENKINS_SAPLING_ADJUSTMENT"
         ]
 
@@ -756,6 +709,41 @@ class JenkinsBiomassEquations(BiomassAllometryModel):
                 np.array([self.species_code]), np.array([self.diameter])
             )[0]
         )
+
+
+def _try_leaf_trait(column: str, species_code: int, jenkins_group: int) -> float:
+    """Species mean of a TRY leaf trait, with genus and Jenkins group fallbacks."""
+    try:
+        value = REF_TRY_DB_LEAF.loc[species_code][column]
+    except KeyError:
+        value = np.nan
+
+    # Fallback to genus
+    if np.isnan(value):
+        genus = REF_TRY_DB_LEAF[REF_TRY_DB_LEAF["JENKINS_SPGRPCD"] == jenkins_group][
+            "GENUS"
+        ].iloc[0]
+        genus_vals = REF_TRY_DB_LEAF.loc[REF_TRY_DB_LEAF["GENUS"] == genus, column]
+        value = float(genus_vals.dropna().mean())
+
+    # Fallback to Jenkins group
+    if np.isnan(value):
+        jenkins_group_vals = REF_TRY_DB_LEAF.loc[
+            REF_TRY_DB_LEAF["JENKINS_SPGRPCD"] == jenkins_group, column
+        ]
+        value = float(jenkins_group_vals.dropna().mean())
+
+    return float(value)
+
+
+@cache
+def _specific_leaf_area(species_code: int, jenkins_group: int) -> float:
+    return _try_leaf_trait("SLA_PETIOLE_EXCLUDED", species_code, jenkins_group)
+
+
+@cache
+def _mean_leaf_angle(species_code: int, jenkins_group: int) -> float:
+    return _try_leaf_trait("LEAF_ANGLE", species_code, jenkins_group)
 
 
 def _is_valid_spcd(spcd: int) -> bool:

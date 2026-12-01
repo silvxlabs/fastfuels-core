@@ -9,10 +9,8 @@ from fastfuels_core.trees import (
     TreePopulation,
     JenkinsBiomassEquations,
     NSVBEquations,
-    REF_SPECIES,
-    REF_JENKINS,
-    REF_TRY_DB_LEAF,
 )
+from fastfuels_core.ref_data import REF_SPECIES, REF_JENKINS, REF_TRY_DB_LEAF
 from fastfuels_core.crown_profile_models.beta import BetaCrownProfile
 from fastfuels_core.crown_profile_models.purves import PurvesCrownProfile
 from fastfuels_core.crown_profile_models.cone import ConeCrownProfile
@@ -354,6 +352,63 @@ def test_mean_leaf_angle(spcd):
 
     tree = make_random_tree(species_code=spcd)
     assert not np.isinf(tree.mean_leaf_angle)
+
+
+def _reference_tree(spcd, **kwargs):
+    return Tree(
+        species_code=spcd,
+        status_code=1,
+        diameter=25.0,
+        height=15.0,
+        crown_base_height=5.0,
+        **kwargs,
+    )
+
+
+class TestSpeciesReferenceValues:
+    """Species reference values must not change; these are the table values."""
+
+    @pytest.mark.parametrize(
+        "spcd, group, sav",
+        [(122, 4, 3588.45), (202, 2, 3421.705), (64, 1, 2974.64)],
+    )
+    def test_group_and_sav(self, spcd, group, sav):
+        tree = _reference_tree(spcd)
+        assert tree.jenkins_species_group == group
+        assert tree.foliage_sav == sav
+
+    def test_species_with_own_values(self):
+        tree = _reference_tree(122)
+        assert tree.specific_leaf_area == 3.690625159493576
+        assert tree.mean_leaf_angle == 0.4476769531365455
+
+    def test_sla_fallback(self):
+        # Western juniper has no SLA or leaf angle of its own.
+        tree = _reference_tree(64)
+        assert tree.specific_leaf_area == 9.917873720267863
+        assert tree.mean_leaf_angle == 0.05235987755982989
+
+    def test_leaf_angle_fallback_with_own_sla(self):
+        # SPCD 12 has its own SLA but no leaf angle, and its group has none.
+        tree = _reference_tree(12)
+        assert tree.specific_leaf_area == 6.606092581692267
+        assert np.isnan(tree.mean_leaf_angle)
+
+    def test_jenkins_group_override_is_used(self):
+        tree = _reference_tree(64, jenkins_species_group=4)
+        assert tree.jenkins_species_group == 4
+        assert tree.foliage_sav == 3588.45
+
+    def test_python_scalar_types(self):
+        tree = _reference_tree(122)
+        assert type(tree.jenkins_species_group) is int
+        assert type(tree.foliage_sav) is float
+        assert type(tree.specific_leaf_area) is float
+        assert type(tree.mean_leaf_angle) is float
+
+    def test_jenkins_model_reads_group_and_adjustment(self):
+        model = JenkinsBiomassEquations(species_code=122, diameter=10.0)
+        assert model._species_group == 4
 
 
 def test_tree():
