@@ -380,7 +380,8 @@ class TestSpeciesReferenceValues:
     def test_species_with_own_values(self):
         tree = _reference_tree(122)
         assert tree.specific_leaf_area == 3.690625159493576
-        assert tree.mean_leaf_angle == 0.4476769531365455
+        # The Pinus genus mean; the last digit depends on the numpy version.
+        assert tree.mean_leaf_angle == pytest.approx(0.4476769531365455, rel=1e-12)
 
     def test_sla_fallback(self):
         # Western juniper has no SLA or leaf angle of its own. Its SLA is the
@@ -390,7 +391,8 @@ class TestSpeciesReferenceValues:
         assert tree.specific_leaf_area == float(
             juniperus["SLA_PETIOLE_EXCLUDED"].dropna().mean()
         )
-        assert tree.mean_leaf_angle == 0.05235987755982989
+        # A group mean; the last digit depends on the numpy version.
+        assert tree.mean_leaf_angle == pytest.approx(0.05235987755982989, rel=1e-12)
 
     def test_leaf_angle_fallback_with_own_sla(self):
         # SPCD 12 has its own SLA but no leaf angle, and its group has none.
