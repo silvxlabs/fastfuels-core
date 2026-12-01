@@ -109,7 +109,9 @@ def test_strong_links_and_loops_can_be_filled(keys, correlations):
     matrix = correlation_matrix(list(keys), correlations)
 
     assert np.linalg.eigvalsh(matrix)[0] >= 0
-    assert np.array_equal(matrix, matrix.T)
+    # The halves can differ in the last bit, depending on the BLAS. The
+    # mixing factor reads only the lower triangle, so that does not matter.
+    np.testing.assert_allclose(matrix, matrix.T, rtol=0, atol=1e-12)
 
 
 def test_slightly_contradictory_coefficients_are_nudged():
