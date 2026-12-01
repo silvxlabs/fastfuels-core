@@ -7,6 +7,12 @@ on:
 jobs:
   test:
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        # 3.11 resolves an older numpy than 3.13; the release workflow
+        # tests both, so the PR tests do too.
+        python-version: ["3.11", "3.13"]
 
     steps:
     - name: Checkout Repository
@@ -17,7 +23,7 @@ jobs:
     - name: Set up uv
       uses: astral-sh/setup-uv@v5
       with:
-        python-version: "3.13"
+        python-version: ${{ matrix.python-version }}
         enable-cache: true
 
     - name: Install package with test dependencies
