@@ -7,7 +7,12 @@ from fastfuels_core.treatments.base import ThinningDirection
 
 # External imports
 import numpy as np
-from pandas import DataFrame
+from pandas import DataFrame, Series
+
+
+def _basal_area(diameter: Series) -> Series:
+    """Basal area of each tree in m², from its diameter in cm."""
+    return diameter**2 * (np.pi / 40_000)
 
 
 class DirectionalThinToStandBasalArea:
@@ -57,10 +62,7 @@ class DirectionalThinToStandBasalArea:
         """
         df = trees.copy()
 
-        # Calculate basal area for each tree in square meters
-        df["BA"] = df[dia_column_name] ** 2 * (np.pi / 40_000)
-
-        if df["BA"].sum() <= self.target:
+        if _basal_area(df[dia_column_name]).sum() <= self.target:
             return df
 
         # Stable sorts keep equal-diameter trees in input order; the default
@@ -77,12 +79,12 @@ class DirectionalThinToStandBasalArea:
         else:
             raise ValueError("Invalid thinning direction. Use 'below' or 'above'.")
 
-        df["BA_CUMSUM"] = df["BA"].cumsum()
-        df = df[df["BA_CUMSUM"] <= self.target]
+        # Computed from the sorted trees, so the running sum follows their order
+        df = df[_basal_area(df[dia_column_name]).cumsum() <= self.target]
 
         assert isinstance(df, DataFrame), "Resulting object is not a DataFrame"
 
-        return df.drop(columns=["BA", "BA_CUMSUM"])
+        return df
 
 
 class ProportionalThinToBasalArea:
@@ -127,19 +129,16 @@ class ProportionalThinToBasalArea:
         """
         df = trees.copy()
 
-        # Calculate basal area for each tree in square meters
-        df["BA"] = df[dia_column_name] ** 2 * (np.pi / 40_000)
-
-        total_basal_area = df["BA"].sum()
+        total_basal_area = _basal_area(df[dia_column_name]).sum()
 
         if total_basal_area <= self.target:
             return df
 
         proportion_to_remove = 1 - (self.target / total_basal_area)
-        df["remove"] = np.random.rand(len(df)) < proportion_to_remove
-        df = df[~df["remove"]]
+        remove = np.random.rand(len(df)) < proportion_to_remove
+        df = df[~remove]
 
-        result_ba = df["BA"].sum()
+        result_ba = _basal_area(df[dia_column_name]).sum()
         if result_ba > self.target:
             warnings.warn(
                 f"Resulting basal area ({result_ba:.4f} m²) is still above the target ({self.target:.4f} m²) "
@@ -149,4 +148,4 @@ class ProportionalThinToBasalArea:
 
         assert isinstance(df, DataFrame), "Resulting object is not a DataFrame"
 
-        return df.drop(columns=["BA", "remove"])
+        return df
